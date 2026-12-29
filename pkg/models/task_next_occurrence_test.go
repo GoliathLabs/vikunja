@@ -22,6 +22,7 @@ import (
 	"go/token"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -873,7 +874,7 @@ func TestNextOccurrenceCount(t *testing.T) {
 		wantCount int
 	}{
 		{"a skipped gap time is not counted", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30;COUNT=3", Due: dated(at("2027-03-13 03:30 -05:00")), Now: at("2027-03-14 03:45 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2027-03-15 02:30 -04:00"))}, 2},
+			nextOccurrenceResult{Due: dated(at("2027-03-15 02:30 -04:00"))}, 1}, // the overdue 03-14 03:30 is used up too
 		{"COUNT ranks the existing BYSETPOS slot, not the skipped one", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30;BYSETPOS=2,3;COUNT=2", Due: dated(at("2027-03-13 03:00 -05:00")), Now: at("2027-03-13 03:15 -05:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2027-03-14 03:00 -04:00"))}, 1},
 		{"a skipped gap time beside an existing one (no COUNT)", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30", Due: dated(at("2027-03-13 03:30 -05:00")), Start: dated(at("2027-03-13 02:30 -05:00")), Now: at("2027-03-13 04:00 -05:00"), Zone: ny},
@@ -900,7 +901,8 @@ func TestNextOccurrenceCount(t *testing.T) {
 // --- companions by family ---
 
 // TestNextOccurrenceCompanions: a companion keeps its own local clock time and moves by whole
-// local days (wallclock), keeps its calendar offset when the rule names a time, or moves by
+// local days (wallclock), keeps its calendar offset when the rule names a time or the task repeats
+// from completion, or moves by
 // the reference's elapsed delta (sub-daily). It is not a recurrence instance, so it is never
 // skipped.
 func TestNextOccurrenceCompanions(t *testing.T) {
@@ -913,12 +915,12 @@ func TestNextOccurrenceCompanions(t *testing.T) {
 	}{
 		{"plain daily across spring forward", nextOccurrenceInput{Rule: "FREQ=DAILY", Due: dated(at("2027-03-13 20:00 -05:00")), Start: dated(at("2027-03-13 08:00 -05:00")), Now: at("2027-03-13 21:00 -05:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2027-03-14 20:00 -04:00")), Start: dated(at("2027-03-14 08:00 -04:00"))}},
-		{"from completion: each companion keeps its own clock", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
+		{"from completion: each companion keeps its offset to the due date", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
 			Due: dated(at("2026-10-26 20:00 -04:00")), Start: dated(at("2026-10-26 08:00 -04:00")), Reminders: []datedValue{dated(at("2026-10-26 19:00 -04:00"))}, Now: at("2026-10-27 19:30 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2026-10-28 19:30 -04:00")), Start: dated(at("2026-10-28 08:00 -04:00")), Reminders: []datedValue{dated(at("2026-10-28 19:00 -04:00"))}}},
+			nextOccurrenceResult{Due: dated(at("2026-10-28 19:30 -04:00")), Start: dated(at("2026-10-28 07:30 -04:00")), Reminders: []datedValue{dated(at("2026-10-28 18:30 -04:00"))}}},
 		{"from completion across the fall back", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
 			Due: dated(at("2026-10-30 20:00 -04:00")), Start: dated(at("2026-10-30 08:00 -04:00")), Now: at("2026-10-31 19:30 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2026-11-01 19:30 -05:00")), Start: dated(at("2026-11-01 08:00 -05:00"))}},
+			nextOccurrenceResult{Due: dated(at("2026-11-01 19:30 -05:00")), Start: dated(at("2026-11-01 07:30 -05:00"))}},
 		{"BYHOUR: the calendar offset is kept", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=9,17",
 			Due: dated(at("2026-10-26 17:00 -04:00")), Start: dated(at("2026-10-26 16:00 -04:00")), End: dated(at("2026-10-26 18:00 -04:00")), Now: at("2026-10-26 17:30 -04:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2026-10-27 09:00 -04:00")), Start: dated(at("2026-10-27 08:00 -04:00")), End: dated(at("2026-10-27 10:00 -04:00"))}},
@@ -1551,4 +1553,98 @@ func TestRelativeReminderTimeIgnoresTheProcessZone(t *testing.T) {
 	for _, c := range newYorkRelativeReminderCases() {
 		t.Run(c.name, func(t *testing.T) { assertRelativeReminderCase(t, c, ny) })
 	}
+}
+
+// A dense MONTHLY or YEARLY rule must not walk every period since an ancient due date, and skipping
+// periods must not change what an ordinary rule gives.
+func TestNextOccurrenceOldMonthlyAndYearlyAnchor(t *testing.T) {
+	list := func(n int) string {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = strconv.Itoa(i)
+		}
+		return strings.Join(values, ",")
+	}
+	berlin := mustZone(t, "Europe/Berlin")
+	at := func(y int, m time.Month, d, h, minute int) time.Time {
+		return time.Date(y, m, d, h, minute, 0, 0, time.UTC)
+	}
+
+	t.Run("dense", func(t *testing.T) {
+		in := nextOccurrenceInput{
+			Rule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=" + list(24) + ";BYMINUTE=" + list(13),
+			Due:  dated(time.Date(1830, 1, 1, 0, 0, 0, 0, time.UTC)), Now: nextOccurrenceNow, Zone: berlin,
+		}
+		start := time.Now()
+		res := nextOccurrence(in)
+		assert.Less(t, time.Since(start), raceSlowdown*500*time.Millisecond)
+		require.Equal(t, noNextReason(""), res.Reason)
+		assert.True(t, res.Due.At.Equal(time.Date(2026, 10, 22, 14, 0, 28, 0, berlin)), "got %v", res.Due.At)
+	})
+
+	for _, c := range []struct {
+		rule      string
+		due, want time.Time
+	}{
+		{"FREQ=MONTHLY;BYHOUR=9,10", at(1830, 1, 31, 9, 0), at(2026, 10, 31, 9, 0)},
+		{"FREQ=MONTHLY;INTERVAL=5;BYHOUR=9,10", at(1830, 3, 31, 9, 0), at(2028, 7, 31, 9, 0)},
+		{"FREQ=MONTHLY;INTERVAL=7;BYDAY=-1FR;BYHOUR=9,10", at(1900, 1, 26, 9, 0), at(2027, 3, 26, 9, 0)},
+		{"FREQ=YEARLY;BYHOUR=9,10", at(1896, 2, 29, 9, 0), at(2028, 2, 29, 9, 0)},
+		{"FREQ=YEARLY;INTERVAL=3;BYHOUR=9,10", at(1830, 5, 4, 9, 0), at(2028, 5, 4, 9, 0)},
+	} {
+		t.Run(c.rule, func(t *testing.T) {
+			res := nextOccurrence(nextOccurrenceInput{Rule: c.rule, Due: dated(c.due), Now: nextOccurrenceNow, Zone: time.UTC})
+			require.Equal(t, noNextReason(""), res.Reason)
+			assert.True(t, res.Due.At.Equal(c.want), "got %v, want %v", res.Due.At, c.want)
+		})
+	}
+}
+
+// COUNT is the occurrences left: a completion that skips overdue ones uses them up too.
+func TestCompletionCountSkipsOverdueOccurrences(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2027, 1, d, h, 0, 0, 0, time.UTC) }
+	orig := timeNow
+	t.Cleanup(func() { timeNow = orig })
+	complete := func(task *Task, now time.Time) *Task {
+		timeNow = func() time.Time { return now }
+		done := *task
+		done.Done = true
+		updateDone(task, &done, time.UTC)
+		return &done
+	}
+
+	task := complete(&Task{Repeats: "FREQ=DAILY;COUNT=5", DueDate: at(1, 9)}, at(3, 10))
+	assert.True(t, task.DueDate.Equal(at(4, 9)), task.DueDate)
+	assert.Equal(t, "FREQ=DAILY;COUNT=2", task.Repeats)
+	task = complete(task, at(4, 9))
+	assert.Equal(t, "FREQ=DAILY;COUNT=1", task.Repeats)
+	assert.True(t, task.DueDate.Equal(at(5, 9)), task.DueDate)
+	assert.True(t, complete(task, at(5, 9)).Done, "Jan 5 is the last of the series")
+
+	// A due date off the pattern is one occurrence itself; the last one left stays COUNT=1.
+	task = complete(&Task{Repeats: "FREQ=WEEKLY;BYDAY=FR;COUNT=2", DueDate: at(4, 9)}, at(9, 10))
+	assert.True(t, task.DueDate.Equal(at(15, 9)), task.DueDate)
+	assert.Equal(t, "FREQ=WEEKLY;COUNT=1;BYDAY=FR", task.Repeats)
+
+	task = complete(&Task{Repeats: "FREQ=HOURLY;COUNT=5", DueDate: at(1, 9)}, at(1, 11))
+	assert.True(t, task.DueDate.Equal(at(1, 12)), task.DueDate)
+	assert.Equal(t, "FREQ=HOURLY;COUNT=2", task.Repeats)
+
+	// Counting from the completion skips nothing.
+	task = complete(&Task{Repeats: "FREQ=DAILY;COUNT=5", DueDate: at(1, 9), RepeatsFromCurrentDate: true}, at(3, 10))
+	assert.Equal(t, "FREQ=DAILY;COUNT=4", task.Repeats)
+}
+
+// From the completion date, start, end and reminders keep their offsets to the due date.
+func TestCompletionFromCurrentDateKeepsOffsets(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2027, 1, d, h, 0, 0, 0, time.UTC) }
+	res := nextOccurrence(nextOccurrenceInput{
+		Rule: "FREQ=DAILY", FromCompletion: true, Now: at(4, 7), Zone: time.UTC,
+		Due: dated(at(4, 17)), Start: dated(at(4, 8)), End: dated(at(4, 17)),
+		Reminders: []datedValue{dated(at(3, 20))},
+	})
+	assertResult(t, res, nextOccurrenceResult{
+		Due: dated(at(5, 7)), Start: dated(at(4, 22)), End: dated(at(5, 7)),
+		Reminders: []datedValue{dated(at(4, 10))},
+	})
 }

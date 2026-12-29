@@ -249,6 +249,14 @@ describe('RepeatAfter field', () => {
 		expect(previewRows()).toHaveLength(5)
 	})
 
+	it('words neither the summary nor the presets from the due day when counted from completion', async () => {
+		await mountField(task({repeat: {freq: 'monthly'}, repeats_from_current_date: true}), {startOpen: true})
+
+		expect(trigger().text()).toBe('Every month')
+		expect(options().map(button => button.textContent?.trim()))
+			.toEqual(expect.arrayContaining(['Every week', 'Every month', 'Every year']))
+	})
+
 	it('labels a from-completion preview as an on-time forecast', async () => {
 		sdk.tasksOccurrencesPreview.mockResolvedValue({data: answerOf('P-13')})
 		await mountField(task({repeat: {freq: 'hourly'}, repeats_from_current_date: true}))
@@ -407,6 +415,16 @@ describe('presets popover', () => {
 		await lightDismiss()
 		expect(isOpen()).toBe(false)
 		expect(document.activeElement).toBe(elsewhere)
+	})
+
+	it('reports itself closed when it is removed while open', async () => {
+		await mountField(task(), {startOpen: true})
+		// The record is dropped on unmount, so hold on to it.
+		const events = wrapper!.emitted('update:open')!
+
+		wrapper!.unmount()
+
+		expect(events).toEqual([[true], [false]])
 	})
 
 	it('opens on mount when asked to', async () => {

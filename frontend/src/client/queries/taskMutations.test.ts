@@ -126,6 +126,10 @@ describe('task mutations', () => {
 		expect(client.getQueryData<Task>(taskKeys.detail(1))?.title).toBe('new')
 	})
 
+	it('never sends the derived legacy repeat fields back', () => {
+		expect(taskWriteBody({id: 7, title: 'a', repeat_after: 86400, repeat_mode: 0})).toEqual({title: 'a'})
+	})
+
 	it('clears a rule with an explicit null and never sends the read-only flag', async () => {
 		const client = new QueryClient()
 		client.setQueryData(taskKeys.detail(1), {id: 1, repeat: {freq: 'daily', interval: 1}})
@@ -844,6 +848,22 @@ describe('task mutations', () => {
 				{op: 'add', path: '/repeat', value: rule},
 				{op: 'add', path: '/project_id', value: 1},
 			])
+		})
+
+		it.each([
+			{input: {done: true}, kept: rule},
+			{input: {repeat: null}, kept: undefined},
+		])('keeps the cached rule in an optimistic $input unless it is cleared', async ({input, kept}) => {
+			const client = new QueryClient()
+			client.setQueryData(taskKeys.detail(1), {id: 1, repeat: rule})
+			sdk.patchTasksRead.mockImplementation(() => {
+				expect(client.getQueryData<Task>(taskKeys.detail(1))?.repeat).toEqual(kept)
+				return {data: {id: 1, repeat: kept}}
+			})
+			await client.getMutationCache()
+				.build(client, updateTaskMutationOptions(true))
+				.execute({id: 1, ...input})
+			expect(sdk.patchTasksRead).toHaveBeenCalledOnce()
 		})
 
 		it('keeps the request option out of the optimistic cache', async () => {

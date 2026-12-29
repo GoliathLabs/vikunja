@@ -128,8 +128,10 @@ type recurrence struct {
 	// initialSearch: this recurrence chooses a new task's first due date from a seed
 	// (newInitialSearch), not a completion's next one. Set once, never with a stored anchor.
 	initialSearch bool
-	now           time.Time // in zone
-	zone          *time.Location
+	// keepOffsets: the due date moves from the completion, so companions move with its wall clock.
+	keepOffsets bool
+	now         time.Time // in zone
+	zone        *time.Location
 }
 
 // occurrence is a moved (or reference) date: its instant, and the floating value it stands for,
@@ -138,6 +140,8 @@ type recurrence struct {
 type occurrence struct {
 	at time.Time
 	f  time.Time
+	// passed is how many further occurrences of a COUNT rule a due date skipped to get here.
+	passed int
 }
 
 func newRecurrence(in nextOccurrenceInput, opt *rrule.ROption, bounded rrule.ROption) (*recurrence, error) {
@@ -217,7 +221,7 @@ func (r *recurrence) next(anchorF, anchorAt, from time.Time, clamp bool) (occurr
 	}
 	if r.family == familyElapsed {
 		at := r.nextElapsed(anchorAt, from)
-		return occurrence{at: at, f: r.float(at)}, !at.IsZero()
+		return occurrence{at: at, f: r.float(at), passed: r.passedElapsed(anchorAt, at)}, !at.IsZero()
 	}
 	if r.periodDays > 0 {
 		return r.nextWholePeriod(anchorF, from), true
@@ -231,8 +235,50 @@ func (r *recurrence) next(anchorF, anchorAt, from time.Time, clamp bool) (occurr
 		// BY-part DAILY/WEEKLY anchors skip whole periods to within a year of now. On the floating
 		// timeline the day count is exact, so the phase is kept.
 		dtstart = clampRRuleAnchor(r.opt, anchorF, r.float(r.now))
+		dtstart = clampMonthlyAnchor(r.opt, dtstart, r.float(r.now))
 	}
 	return r.nextIterated(dtstart, from)
+}
+
+// clampMonthlyAnchor is clampRRuleAnchor for MONTHLY and YEARLY rules with several times of day: it
+// skips whole intervals to at least a year before now. Other rules are cheap and keep their anchor
+// (and with it rrule-go's search window). It only lands on a month that has the anchor's day, since a rule
+// without BY parts takes its day (and a YEARLY one its month) from DTSTART.
+func clampMonthlyAnchor(opt *rrule.ROption, anchor, now time.Time) time.Time {
+	if max(1, len(opt.Byhour))*max(1, len(opt.Byminute))*max(1, len(opt.Bysecond)) == 1 {
+		return anchor
+	}
+	step := max(1, opt.Interval)
+	switch opt.Freq {
+	case rrule.MONTHLY:
+	case rrule.YEARLY:
+		step *= 12
+	default:
+		return anchor
+	}
+	cutoff := now.AddDate(-1, 0, 0)
+	months := (cutoff.Year()-anchor.Year())*12 + int(cutoff.Month()) - int(anchor.Month()) - 1
+	for k := months / step; k > 0; k-- {
+		moved := anchor.AddDate(0, k*step, 0)
+		if moved.Day() == anchor.Day() {
+			return moved
+		}
+	}
+	return anchor
+}
+
+// passedElapsed is how many occurrences of a sub-daily COUNT rule lie between anchor and next.
+func (r *recurrence) passedElapsed(anchor, next time.Time) int {
+	if r.opt.Count <= 0 || next.IsZero() {
+		return 0
+	}
+	plain := *r.opt
+	plain.Count, plain.Until = 0, time.Time{}
+	step, ok := fixedDurationForRRule(&plain)
+	if !ok {
+		return 0
+	}
+	return max(0, int(next.Sub(anchor.Truncate(time.Second))/step)-1)
 }
 
 // nextElapsed steps a sub-daily rule on the instant timeline, unchanged from the earlier
@@ -355,6 +401,7 @@ func (r *recurrence) nextIterated(dtstart, from time.Time) (occurrence, bool) {
 // due-date occurrence in a gap is skipped before it is buffered, so it never gets a rank and does
 // not count.
 func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
+	dtstartAt := r.localise(dtstart)
 	rule, until, err := r.floatingRule(dtstart)
 	if err != nil {
 		return occurrence{}, false
@@ -362,7 +409,7 @@ func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
 	next := rule.Iterator()
 	var pending []occurrence // not yet final, distinct, in instant order
 	var lastFinal time.Time
-	rank := 0
+	rank, passed := 0, 0
 	for {
 		f, ok := next()
 		for len(pending) > 0 && (!ok || f.After(r.float(pending[0].at).Add(lookAround))) {
@@ -372,7 +419,11 @@ func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
 				return occurrence{}, false
 			}
 			if o.at.After(from) {
+				o.passed = passed
 				return o, true
+			}
+			if o.at.After(dtstartAt) {
+				passed++
 			}
 			lastFinal = o.at
 		}
@@ -431,6 +482,7 @@ func (r *recurrence) withDueDate(in nextOccurrenceInput) (nextOccurrenceResult, 
 	var next occurrence
 	var ok bool
 	if in.FromCompletion {
+		r.keepOffsets = true
 		next, ok = r.next(r.float(r.now), r.now, r.now, false)
 	} else {
 		from := r.now
@@ -445,6 +497,10 @@ func (r *recurrence) withDueDate(in nextOccurrenceInput) (nextOccurrenceResult, 
 
 	res := unmovedResult(in, "")
 	res.Due = datedValue{At: next.at.In(r.zone)}
+	// Counting from the completion starts a new series: nothing was skipped.
+	if !in.FromCompletion {
+		res.Passed = next.passed
+	}
 	if next.at.Equal(in.Due.At) {
 		// The next occurrence is the stored due date itself: no companion moves.
 		return res, true
@@ -563,6 +619,8 @@ func (r *recurrence) stepOnItsOwn(d datedValue) (datedValue, occurrence, bool) {
 // the rule's family:
 //
 //   - elapsed: by the reference's elapsed delta, on instants;
+//   - wallclock, the due date moved from the completion (keepOffsets): by the reference's
+//     wall-clock delta, so c keeps its offset to the due date (and see the clamp below);
 //   - wallclock, the rule names no time: by the reference's whole local-calendar-day delta, keeping
 //     c's own local clock time;
 //   - wallclock, the rule names a time: keeping c's calendar offset to the reference, never
@@ -581,7 +639,7 @@ func (r *recurrence) moveCompanion(c datedValue, refOld, refNew occurrence) date
 		return datedValue{At: shiftTime(c.At, refOld.at, refNew.at).In(r.zone)}
 	}
 	cf := r.float(c.At)
-	if !r.namesTime {
+	if !r.namesTime && !r.keepOffsets {
 		return datedValue{At: r.localise(cf.AddDate(0, 0, daysBetween(refOld.f, refNew.f))).In(r.zone)}
 	}
 	at := r.localise(shiftTime(cf, refOld.f, refNew.f))
