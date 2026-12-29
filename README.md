@@ -9,8 +9,8 @@
 # Vikunja
 
 > [!IMPORTANT]
-> This repository (kentonium3/vikunja) is a downstream distribution of Vikunja that adds RFC 5545 RRULE recurrence for repeating tasks.
-> The current preview build is on the [Releases page](https://github.com/kentonium3/vikunja/releases).
+> This repository (GoliathLabs/vikunja) is a fork of [kentonium3/vikunja](https://github.com/kentonium3/vikunja), which adds RFC 5545 RRULE recurrence for repeating tasks.
+> It carries a few fixes on top, tagged `vX.Y.Z-gl.N`.
 > It is not an official Vikunja release. The canonical project is [go-vikunja/vikunja](https://github.com/go-vikunja/vikunja).
 
 > The task manager you actually own. 
