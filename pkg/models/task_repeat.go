@@ -110,7 +110,7 @@ func NormalizeRRule(raw string) (normalized string, ok bool) {
 	if err != nil {
 		return "", false
 	}
-	if checkRRuleWriteLimits(opt) != nil || rrulePolicyRejects(opt) {
+	if checkRRuleWriteLimits(opt) != nil || rrulePolicyRejects(opt) || countAndUntil(opt) {
 		return "", false
 	}
 	normalized = opt.RRuleString()
@@ -377,6 +377,12 @@ func boundedForEvaluation(opt *rrule.ROption) (rrule.ROption, error) {
 		return rrule.ROption{}, err
 	}
 	return bounded, nil
+}
+
+// countAndUntil reports the combination RFC 5545 forbids. New writes refuse it; stored rules keep
+// it and are still evaluated.
+func countAndUntil(opt *rrule.ROption) bool {
+	return opt.Count > 0 && !opt.Until.IsZero()
 }
 
 // rrulePolicyRejects reports whether a rule is barred by our recurrence policy.
