@@ -18,6 +18,7 @@ package models
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -88,5 +89,32 @@ func TestLegacyRepeatFieldsAreNotFilterable(t *testing.T) {
 	for _, field := range []string{"repeat_after", "repeat_mode"} {
 		_, _, err := getNativeValueForTaskField(field, taskFilterComparatorGreater, "0", time.UTC, nil)
 		require.ErrorAs(t, err, &ErrInvalidTaskField{}, field)
+	}
+}
+
+func TestLegacyRuleMatchesMigration(t *testing.T) {
+	raw, err := os.ReadFile("../migration/testdata/legacy_repeat_cases.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Name        string    `json:"name"`
+		After       int64     `json:"repeat_after"`
+		Mode        int64     `json:"repeat_mode"`
+		Due         time.Time `json:"due_date"`
+		Zone        string    `json:"timezone"`
+		Rule        string    `json:"want_rule"`
+		FromCurrent bool      `json:"want_from_current_date"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.NotEmpty(t, cases)
+	for _, c := range cases {
+		// The migration drops what has no meaning; a write refuses it before converting.
+		if c.Mode < 0 || c.Mode > 2 {
+			continue
+		}
+		loc, err := time.LoadLocation(c.Zone)
+		require.NoError(t, err)
+		rule, fromCurrent := legacyRule(c.After, c.Mode, c.Due, loc)
+		assert.Equal(t, c.Rule, rule, c.Name)
+		assert.Equal(t, c.FromCurrent, fromCurrent, c.Name)
 	}
 }
