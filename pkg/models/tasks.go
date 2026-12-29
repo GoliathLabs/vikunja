@@ -95,6 +95,9 @@ type Task struct {
 	// Structured recurrence pattern for the API. Mirrors RFC 5545 RRULE fields.
 	// Converted to/from the Repeats RRULE string at the API boundary.
 	Repeat *TaskRepeat `xorm:"-" json:"repeat,omitempty" doc:"The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters."`
+	// The pre-RRULE recurrence fields, derived from the stored rule (task_repeat_legacy.go).
+	RepeatAfter LegacyRepeatValue `xorm:"-" json:"repeat_after" swaggertype:"integer" doc:"Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored."`
+	RepeatMode  LegacyRepeatValue `xorm:"-" json:"repeat_mode" swaggertype:"integer" doc:"Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind."`
 	// If true, the next occurrence is calculated from the completion date rather than the original due date.
 	RepeatsFromCurrentDate bool `xorm:"null default false" json:"repeats_from_current_date" doc:"When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
@@ -958,7 +961,7 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 		task.IsFavorite = taskFavorites[task.ID]
 
 		// Populate structured repeat from RRULE string
-		task.Repeat = taskRepeatFromRRule(task.Repeats)
+		task.populateRepeat()
 
 		if reactions != nil {
 			r, has := reactions[task.ID]
@@ -1328,7 +1331,7 @@ func createTasksInViews(s *xorm.Session, projectID int64, tasks []*Task, a web.A
 		})
 
 		// Populate structured repeat for API response
-		t.Repeat = taskRepeatFromRRule(t.Repeats)
+		t.populateRepeat()
 	}
 
 	events.DispatchOnCommit(s, &TasksBatchCreatedEvent{
@@ -2010,7 +2013,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	}
 
 	// Populate structured repeat for API response
-	t.Repeat = taskRepeatFromRRule(t.Repeats)
+	t.populateRepeat()
 
 	events.DispatchOnCommit(s, &TaskUpdatedEvent{
 		Task: t,
