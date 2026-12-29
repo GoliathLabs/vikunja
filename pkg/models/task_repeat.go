@@ -153,9 +153,8 @@ var rruleIntDomains = []struct {
 // keeps rrule-go's per-period slice well under a MB and still admits every rule the editor, the
 // importers and the legacy migration produce, which have at most a handful of times per day: a
 // yearly rule may hold up to 27 times of day, a monthly one 322, a weekly one 1,428 and a daily one
-// 10,000. Monthly and yearly anchors are not clamped, so a dense in-budget rule on an
-// ancient due date still costs a fraction of a second per completion; under the earlier 100,000
-// it cost seconds.
+// 10,000. Old anchors are clamped (clampRRuleAnchor, clampMonthlyAnchor), so a dense in-budget
+// rule costs a fraction of a second per completion however old its due date.
 const maxOccurrencesPerPeriod = 10_000
 
 // maxBySetPos is the most BYSETPOS values a rule may hold.
