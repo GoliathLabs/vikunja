@@ -2067,6 +2067,10 @@ func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, 
 			t.StartDate = tb.Task.StartDate
 			t.EndDate = tb.Task.EndDate
 			t.Description = tb.Task.Description
+			// Only an advanced occurrence moved its reminders; otherwise the request's stay.
+			if !tb.Task.Done && tb.Task.isRepeating() {
+				t.Reminders = tb.Task.Reminders
+			}
 		}
 	}
 	return nil
@@ -2404,6 +2408,9 @@ func validateRRule(rruleStr string) error {
 	if rrulePolicyRejects(opt) {
 		return ErrInvalidData{Message: "Invalid RRULE: sub-daily frequencies cannot be combined with BY* components"}
 	}
+	if countAndUntil(opt) {
+		return ErrInvalidData{Message: "Invalid RRULE: COUNT and UNTIL cannot both be set"}
+	}
 	return nil
 }
 
@@ -2634,7 +2641,7 @@ func setTaskDatesRRule(oldTask, newTask *Task, now time.Time, zone *time.Locatio
 	// text byte-identical (resolveIncomingRepeat's equal-echo rule), and so does a stale
 	// client echoing the higher COUNT it read before the decrement (isStaleCount).
 	// nextOccurrence parsed the same text, so this parse cannot fail.
-	if next, ok := decrementedRule(oldTask.Repeats); ok {
+	if next, ok := decrementedRule(oldTask.Repeats, res.Passed); ok {
 		newTask.Repeats = next
 	}
 
